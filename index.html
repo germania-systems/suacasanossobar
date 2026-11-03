@@ -321,7 +321,8 @@
 // ═══════════════════════════════════════════════════════
 const URLS = {
   rd:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=1481688434&single=true&output=csv', // RD_SCNB_LIMPO
-  ez:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=515237738&single=true&output=csv',
+  ez:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=1160747580&single=true&output=csv', // EZ_atendimentos_bruto (export do EZ colado sem tratar)
+  ezHist:'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=515237738&single=true&output=csv', // EZ_atendimentos — arquivo congelado, usado só antes do 1º dia do bruto
 };
 
 // ═══════════════════════════════════════════════════════
@@ -558,11 +559,15 @@ function parseDT(s){
   if(!m) return null;
   return new Date(+m[3],+m[2]-1,+m[1],+m[4],+m[5],+(m[6]||0));
 }
+// Prioriza a coluna oficial do EZ (desconta fora de expediente); o cálculo corrido
+// Criado → 1ª interação fica só de fallback para a aba histórica, que não tem a coluna
 function calcTPI(r){
+  const col=parseMin(r['Tempo para Primeira Interação']||r['TPI']);
+  if(col!==null) return col;
   const pia=r['Primeira Interação do Agente'];
   const cri=r['Criado em'];
   if(pia&&pia!=='-'&&cri){const t1=parseDT(cri),t2=parseDT(pia);if(t1&&t2&&t2>=t1)return(t2-t1)/60000;}
-  return parseMin(r['Tempo para Primeira Interação']||r['TPI']);
+  return null;
 }
 function fmtMin(m){
   if(m===null||isNaN(m)) return '--';
@@ -644,6 +649,17 @@ function splitCSV(l,delim=','){
     else{cur+=c;}
   }
   r.push(cur);return r;
+}
+
+// Export bruto do EZ (aba EZ_atendimentos_bruto) usa "Atendente" e sufixo de fuso nas colunas
+// ("Criado em (America/Sao_Paulo)", "Nome do Atendente"...) — normaliza para os nomes usados no dashboard.
+// Colunas extras do bruto são simplesmente ignoradas.
+function normEZ(arr){
+  return arr.map(r=>{
+    const o={};
+    for(const k in r) o[k.replace(/\s*\(America\/Sao_Paulo\)$/,'').replace(/Atendente/g,'Agente')]=r[k];
+    return o;
+  });
 }
 
 // ═══════════════════════════════════════════════════════
@@ -808,7 +824,11 @@ function hbarHtml(id,items,color=''){
 // ═══════════════════════════════════════════════════════
 // DATES UI
 // ═══════════════════════════════════════════════════════
-let fpFrom,fpTo;
+let fpRange;
+function syncDateInputs(){
+  document.getElementById('dateFrom').value=dateFrom?flatpickr.formatDate(dateFrom,'d/m/Y'):'';
+  document.getElementById('dateTo').value=dateTo?flatpickr.formatDate(dateTo,'d/m/Y'):'';
+}
 function defaultShortcut(){return new Date().getDate()<=7?'lastmonth':'thismonth';}
 function initDates(){
   const n=new Date(),y=n.getFullYear(),m=n.getMonth();
@@ -822,15 +842,26 @@ function initDates(){
   document.querySelectorAll('#dateShortcuts .btn-sh').forEach(b=>b.classList.remove('active'));
   const ab=document.querySelector('[onclick*="'+sc+'"]');
   if(ab) ab.classList.add('active');
-  const cfg={locale:'pt',dateFormat:'d/m/Y',disableMobile:true,wrap:true};
-  fpFrom=flatpickr('#dateFromWrap',{...cfg,defaultDate:f,
-    onOpen(){document.getElementById('dateFromWrap').classList.add('open');},
-    onClose(){document.getElementById('dateFromWrap').classList.remove('open');},
-    onChange(d){if(d[0]){dateFrom=d[0];currentShortcut='custom';updateLimparBtn();renderAll();}}});
-  fpTo=flatpickr('#dateToWrap',{...cfg,defaultDate:t,
-    onOpen(){document.getElementById('dateToWrap').classList.add('open');},
-    onClose(){document.getElementById('dateToWrap').classList.remove('open');},
-    onChange(d){if(d[0]){dateTo=new Date(d[0]);dateTo.setHours(23,59,59);currentShortcut='custom';updateLimparBtn();renderAll();}}});
+  syncDateInputs();
+  // Um único calendário de intervalo para os dois campos: 1º clique = início, 2º clique = fim, fecha e aplica
+  const range=document.querySelector('.date-range');
+  const wraps=[document.getElementById('dateFromWrap'),document.getElementById('dateToWrap')];
+  const inp=document.createElement('input');
+  inp.style.display='none';
+  range.appendChild(inp);
+  fpRange=flatpickr(inp,{locale:'pt',dateFormat:'d/m/Y',disableMobile:true,mode:'range',
+    showMonths:window.innerWidth<640?1:2,monthSelectorType:'static',clickOpens:false,positionElement:range,
+    ignoredFocusElements:wraps,defaultDate:[f,t],
+    onOpen(){fpRange.setDate([dateFrom,dateTo],false);fpRange.jumpToDate(dateFrom);wraps.forEach(w=>w.classList.add('open'));},
+    onClose(){wraps.forEach(w=>w.classList.remove('open'));},
+    onChange(d){
+      if(d.length<2) return;
+      dateFrom=d[0]; dateTo=new Date(d[1]); dateTo.setHours(23,59,59);
+      currentShortcut='custom';
+      document.querySelectorAll('#dateShortcuts .btn-sh').forEach(b=>b.classList.remove('active'));
+      syncDateInputs(); updateLimparBtn(); renderAll();
+    }});
+  wraps.forEach(w=>w.addEventListener('click',()=>fpRange.isOpen?fpRange.close():fpRange.open()));
 }
 function setCanal(val,el){
   document.querySelectorAll('#canalChips .btn-sh').forEach(b=>b.classList.remove('active'));
@@ -841,7 +872,7 @@ function setCanal(val,el){
 }
 function setShortcut(type,el){
   currentShortcut=type;
-  document.querySelectorAll('.btn-sh').forEach(b=>b.classList.remove('active'));
+  document.querySelectorAll('#dateShortcuts .btn-sh').forEach(b=>b.classList.remove('active'));
   el.classList.add('active');
   const n=new Date(),y=n.getFullYear(),m=n.getMonth();
   let f,t;
@@ -853,8 +884,7 @@ function setShortcut(type,el){
   else if(type==='quarter'){f=new Date(+n-90*864e5);t=n;}
   else if(type==='all'){f=new Date(2024,0,1);t=new Date(2030,11,31);}
   if(t.getHours()===0) t.setHours(23,59,59,999);
-  fpFrom?.setDate(f,false); fpTo?.setDate(t,false);
-  dateFrom=f; dateTo=t; updateLimparBtn(); renderAll();
+  dateFrom=f; dateTo=t; syncDateInputs(); updateLimparBtn(); renderAll();
 }
 function updateLimparBtn(){
   const btn=document.getElementById('btnLimpar');
@@ -2248,13 +2278,21 @@ async function fetchSheets(){
     const text=await res.text();
     const d=parseCSV(text);
     if(type==='rd') rawRD=d;
-    else if(type==='ez') rawEZ=d;
+    else if(type==='ez') ez=normEZ(d);
+    else if(type==='ezHist') ezHist=normEZ(d);
   };
+  let ez=[], ezHist=[];
   const errs=[];
   await Promise.allSettled([
     go(URLS.rd,'rd').catch(e=>errs.push('RD: '+e.message)),
     go(URLS.ez,'ez').catch(e=>errs.push('EZ: '+e.message)),
+    go(URLS.ezHist,'ezHist').catch(e=>errs.push('EZ histórico: '+e.message)),
   ]);
+  // Histórico só entra antes do 1º atendimento do bruto — se o bruto passar a ter mais histórico, a aba antiga cede automaticamente
+  const ezDates=ez.map(r=>parseDate(r['Criado em'])).filter(Boolean);
+  const corte=ezDates.length?new Date(Math.min(...ezDates.map(d=>d.getTime()))):null;
+  const ezDay=corte&&new Date(corte.getFullYear(),corte.getMonth(),corte.getDate());
+  rawEZ=ezHist.filter(r=>{const d=parseDate(r['Criado em']);return d&&(!ezDay||d<ezDay);}).concat(ez);
   if(btn) btn.classList.remove('loading');
   errs.length?setSS('err','Erro: '+errs[0]):setSS('ok',new Date().toLocaleTimeString('pt-BR'));
   renderAll();
