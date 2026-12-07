@@ -320,7 +320,7 @@
 // Arquivo > Compartilhar > Publicar na Web > aba > CSV
 // ═══════════════════════════════════════════════════════
 const URLS = {
-  rd:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=1481688434&single=true&output=csv', // RD_SCNB_LIMPO
+  rd:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=51108782&single=true&output=csv', // RD_SCNB_RAW (export do RD colado sem tratar; colunas extras são ignoradas)
   ez:  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=1160747580&single=true&output=csv', // EZ_atendimentos_bruto (export do EZ colado sem tratar)
   ezHist:'https://docs.google.com/spreadsheets/d/e/2PACX-1vSmgtuSBRI86Jz3JvRLbPquLflDNM9wHVjlrq-xDtgq7F6pY8jVXZBSyA4PDGbGgg_S77jOH0yw80ue/pub?gid=515237738&single=true&output=csv', // EZ_atendimentos — arquivo congelado, usado só antes do 1º dia do bruto
 };
@@ -626,29 +626,34 @@ function estadoNorm(r){
 // ═══════════════════════════════════════════════════════
 // CSV
 // ═══════════════════════════════════════════════════════
+// Respeita aspas: campos com vírgula, aspas ("") e quebra de linha (textos de anúncio do RD bruto)
 function parseCSV(txt){
-  const lines=txt.replace(/\r/g,'').split('\n').filter(l=>l.trim());
-  if(!lines.length) return [];
-  let start=0;
-  if(lines[0].toLowerCase().startsWith('sep=')) start=1;
-  const firstLine=lines[start].replace(/^﻿/,'');
-  const delim=firstLine.indexOf(';')>firstLine.indexOf(',')&&firstLine.indexOf(';')>-1?';':',';
-  const hdr=firstLine.split(delim).map(h=>h.trim().replace(/^"|"$/g,''));
-  return lines.slice(start+1).map(line=>{
-    const vals=splitCSV(line,delim),obj={};
-    hdr.forEach((h,i)=>obj[h]=(vals[i]||'').trim().replace(/^"|"$/g,''));
+  txt=txt.replace(/^﻿/,'').replace(/\r/g,'');
+  if(txt.toLowerCase().startsWith('sep=')) txt=txt.slice(txt.indexOf('\n')+1);
+  const nl=txt.indexOf('\n'),first=nl<0?txt:txt.slice(0,nl);
+  const delim=first.indexOf(';')>first.indexOf(',')&&first.indexOf(';')>-1?';':',';
+  const rows=[];let row=[],cur='',inQ=false;
+  for(let i=0;i<txt.length;i++){
+    const c=txt[i];
+    if(inQ){
+      if(c==='"'){if(txt[i+1]==='"'){cur+='"';i++;}else inQ=false;}
+      else cur+=c;
+    }
+    else if(c==='"') inQ=true;
+    else if(c===delim){row.push(cur);cur='';}
+    else if(c==='\n'){row.push(cur);rows.push(row);row=[];cur='';}
+    else cur+=c;
+  }
+  if(cur||row.length){row.push(cur);rows.push(row);}
+  const data=rows.filter(r=>r.some(v=>v.trim()));
+  if(!data.length) return [];
+  const hdr=data[0].map(h=>h.trim());
+  return data.slice(1).map(vals=>{
+    const obj={};
+    // Coluna repetida (ex.: "Produtos" aparece 2x no RD bruto): vale a primeira preenchida
+    hdr.forEach((h,i)=>{const v=(vals[i]||'').trim();if(!obj[h]) obj[h]=v;});
     return obj;
   });
-}
-function splitCSV(l,delim=','){
-  const r=[];let cur='',inQ=false;
-  for(let i=0;i<l.length;i++){
-    const c=l[i];
-    if(c==='"'){inQ=!inQ;}
-    else if(c===delim&&!inQ){r.push(cur);cur='';}
-    else{cur+=c;}
-  }
-  r.push(cur);return r;
 }
 
 // Export bruto do EZ (aba EZ_atendimentos_bruto) usa "Atendente" e sufixo de fuso nas colunas
